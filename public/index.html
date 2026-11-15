@@ -13,20 +13,21 @@
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <script>
-/* iPhone'da ovoz chiqishi uchun: o'yin skriptlaridan OLDIN yuklang */
+/* Faqat iPhone/iPad uchun: ovoz chiqishi uchun. Kompyuterda hech narsa qilmaydi. */
 (function(){
-  // iOS 17+: ovoz "ring/silent" tugmasiga bo'ysunmasin, media kabi chiqsin
+  var ua=navigator.userAgent||'';
+  var ios=/iPad|iPhone|iPod/.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  if(!ios)return;
   try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch(e){}
-  // O'yin yaratgan barcha AudioContext'larni eslab qolamiz
   var ctxs=[],Native=window.AudioContext||window.webkitAudioContext;
   if(Native){
     var Wrapped=function(o){var c=new Native(o);ctxs.push(c);return c};
     Wrapped.prototype=Native.prototype;
     window.AudioContext=Wrapped;window.webkitAudioContext=Wrapped;
   }
-  var silent=null,done=false;
+  var silent=null,last=0;
   function unlock(){
-    // Ovoz o'chirilgan tugma (silent switch) bo'lsa ham chiqishi uchun jim <audio> ni ishga tushiramiz
+    var now=Date.now();if(now-last<400)return;last=now;
     try{
       if(!silent){
         silent=document.createElement('audio');
@@ -34,22 +35,13 @@
         silent.src='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
         silent.loop=true;silent.volume=.01;
       }
-      silent.play().catch(function(){});
+      if(silent.paused)silent.play().catch(function(){});
     }catch(e){}
-    ctxs.forEach(function(c){
-      if(c.state!=='running'){c.resume().catch(function(){})}
-      try{var b=c.createBuffer(1,1,22050),s=c.createBufferSource();s.buffer=b;s.connect(c.destination);s.start(0)}catch(e){}
-    });
-    if(ctxs.length&&ctxs.every(function(c){return c.state==='running'})&&!done){
-      done=true;
-      ['touchstart','touchend','pointerdown','click','keydown'].forEach(function(t){document.removeEventListener(t,unlock,true)});
-    }
+    ctxs.forEach(function(c){if(c.state!=='running')c.resume().catch(function(){})});
   }
-  ['touchstart','touchend','pointerdown','click','keydown'].forEach(function(t){document.addEventListener(t,unlock,true)});
-  // Ekranga qaytganda (boshqa ilovadan) ovoz to'xtab qolmasin
+  ['touchend','click'].forEach(function(t){document.addEventListener(t,unlock,true)});
   document.addEventListener('visibilitychange',function(){if(!document.hidden)ctxs.forEach(function(c){c.resume&&c.resume().catch(function(){})})});
 })();
-
 </script>
 
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -2293,7 +2285,7 @@ Object.assign(EN,{
 });
 
 const Net=(()=>{
-  const TICK=1/60,D=5,SNAP=30,NEUTRAL=[0,0,0,0,0];
+  let D=5;const TICK=1/60,SNAP=30,NEUTRAL=[0,0,0,0,0];
   const realRandom=Math.random;
   let rs=1;
   const rng=()=>{rs=(rs+0x6D2B79F5)|0;let t=Math.imul(rs^rs>>>15,1|rs);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
@@ -2304,7 +2296,7 @@ const Net=(()=>{
 
   const N={ws:null,room:null,me:-1,live:false,src:'kb1',stall:0,desync:0,ticks:0,busy:false};
   let slots={},order=[],tick=0,acc=0,snapOut=null,out=[],lastPack=NEUTRAL,held=NEUTRAL.slice(),pend=0,hist={},snaps={},lastAct={},status='';
-  N.slotsOf=()=>slots;
+  N.slotsOf=()=>slots;N.extra=null;N.onOpen=null;
 
   const available=()=>/^https?:$/.test(location.protocol)&&!/claudeusercontent|(^|\.)claude\.(ai|com)$|anthropic/i.test(location.hostname);
   N.available=available;
@@ -2313,14 +2305,15 @@ const Net=(()=>{
     return (location.protocol==='https:'?'wss://':'ws://')+(q||location.host)+'/ws';
   };
   const send=m=>{if(N.ws&&N.ws.readyState===1)N.ws.send(JSON.stringify(m))};
+  N.send=send;
 
   function connect(cb){
     if(N.ws&&N.ws.readyState===1){cb(true);return}
     setStatus('ULANMOQDA...');
     let ws,done=false;
     try{ws=new WebSocket(url())}catch(e){cb(false);return}
-    const to=setTimeout(()=>{if(!done){done=true;try{ws.close()}catch(e){}cb(false)}},8000);
-    ws.onopen=()=>{if(done)return;done=true;clearTimeout(to);N.ws=ws;cb(true)};
+    const to=setTimeout(()=>{if(!done){done=true;try{ws.close()}catch(e){}cb(false)}},20000);
+    ws.onopen=()=>{if(done)return;done=true;clearTimeout(to);N.ws=ws;if(N.onOpen)try{N.onOpen()}catch(e){}cb(true)};
     ws.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch(x){return}try{onMsg(m)}catch(x){console.error(x)}};
     ws.onclose=()=>{clearTimeout(to);if(N.ws===ws){N.ws=null;onClosed()}else if(!done){done=true;cb(false)}};
     ws.onerror=()=>{};
@@ -2347,6 +2340,7 @@ const Net=(()=>{
       case'closed':
         N.room=null;if(N.live){N.live=false;Game.stop()}
         toast(tr('XONA YOPILDI'));try{N.ws.close()}catch(e){}N.ws=null;show('title');break;
+      default:if(N.extra)N.extra(m);break;
       case'err':N.busy=false;toast(tr(ERR[m.m]||'XATO'));setStatus('');break;
     }
   }
@@ -2354,6 +2348,7 @@ const Net=(()=>{
   /* ---------- jang boshlanishi ---------- */
   function startMatch(m){
     const cfg=m.cfg,pl=m.players;
+    D=Math.max(5,Math.min(24,cfg.d|0))||5;
     slots={};order=pl.map(p=>p.slot);
     for(const p of pl)slots[p.slot]={chg:[[0,NEUTRAL]],idx:0,wm:D-1,gone:false};
     tick=0;acc=0;out=[];lastPack=NEUTRAL;held=NEUTRAL.slice();pend=0;hist={};snaps={};N.stall=0;N.desync=0;N.ticks=0;
@@ -2390,6 +2385,15 @@ const Net=(()=>{
   function genLocal(T){
     const sd=slots[N.me];if(!sd)return;
     const p=[held[0],held[1],held[2],held[3],held[4]|pend];pend=0;
+    /* Bir kadrda genLocal bir xil T bilan 2 marta chaqiriladi: 2-chaqiriq 1-chaqiriqdagi bir martalik tugmalarni (2, 3, Q, E) o'chirib yuborardi. Ularni saqlab qolamiz. */
+    const L=sd.chg[sd.chg.length-1];
+    if(L&&L[0]===T){
+      p[4]|=(L[1][4]&60);
+      if(p[0]!==L[1][0]||p[1]!==L[1][1]||p[2]!==L[1][2]||p[3]!==L[1][3]||p[4]!==L[1][4]){
+        L[1]=p;const o=out[out.length-1];if(o&&o[0]===T)o[1]=p;else out.push([T,p]);lastPack=p;
+      }
+      sd.wm=T;return;
+    }
     if(p[0]!==lastPack[0]||p[1]!==lastPack[1]||p[2]!==lastPack[2]||p[3]!==lastPack[3]||p[4]!==lastPack[4]){
       sd.chg.push([T,p]);out.push([T,p]);lastPack=p;
     }
@@ -2451,15 +2455,24 @@ const Net=(()=>{
     // Advertise future local inputs even while waiting for remote input.
     // Otherwise both peers can stop advancing their watermarks permanently.
     genLocal(tick+D);
-    acc=Math.min(acc+dt,.25);
+    acc=Math.min(acc+dt,N.bg?1:.25);
     let steps=0;
-    while(acc>=TICK&&steps<8){
-      if(!canStep()){N.stall+=TICK;acc=Math.min(acc,TICK*3);break}
+    while(acc>=TICK&&steps<(N.bg?64:8)){
+      if(!canStep()){N.stall+=TICK;acc=Math.min(acc,TICK*3);
+        if(N.stall>8){for(const s of order){const sd=slots[s];if(s!==N.me&&!sd.gone&&sd.wm<tick)sd.gone=true}N.stall=0}
+        break}
       N.stall=0;stepTick();acc-=TICK;steps++;
       if(!Game.S||Game.S.over)break;
     }
     flush();
   };
+  /* Oyna orqada (boshqa tab/oyna) bo'lsa brauzer kadrlarni to'xtatadi: shunda raqib qotib qolmasin deb sekin taymer bilan davom ettiramiz */
+  let bgLast=0;
+  setInterval(()=>{
+    if(!document.hidden||!N.live||!Game.S||Game.S.over||!(screen==='battle'||screen==='pause')){bgLast=0;return}
+    const now=performance.now(),dt=bgLast?Math.min((now-bgLast)/1000,1):.25;bgLast=now;
+    N.bg=true;try{N.frame(dt)}catch(e){console.error(e)}N.bg=false;
+  },250);
   function flush(){
     const sd=slots[N.me];if(!sd)return;
     if(out.length||sd.wm!==flush.w){send({t:'in',a:out,w:sd.wm});flush.w=sd.wm;out=[]}
@@ -2495,8 +2508,8 @@ const Net=(()=>{
         const ch=CHARS[p.ch];
         d.innerHTML='<canvas width="48" height="48"></canvas><div class="onn"><b></b><small></small></div><div class="ons"></div>'+(s===N.me?'<button class="arr" data-d="-1" type="button">&lt;</button><button class="arr" data-d="1" type="button">&gt;</button>':'');
         const g=d.querySelector('canvas').getContext('2d');g.imageSmoothingEnabled=false;g.drawImage(spriteCv(ch,0),0,0,48,48);
-        d.querySelector('b').textContent=PNO()+(s+1)+(s===R.host?' ★ ':' ')+ch.name+(s===N.me?' ('+tr('SIZ')+')':'');
-        d.querySelector('small').textContent=tr(ch.kind).toUpperCase();
+        d.querySelector('b').textContent=(p.acc?p.acc.nick:PNO()+(s+1))+(s===R.host?' ★ ':' ')+ch.name+(s===N.me?' ('+tr('SIZ')+')':'');
+        d.querySelector('small').textContent=(p.acc?'★ '+p.acc.rating+(p.acc.clan?' ['+p.acc.clan+']':'')+' · ID '+p.acc.id+' · ':'')+tr(ch.kind).toUpperCase();
         d.querySelector('.ons').textContent=p.ready?tr('TAYYOR'):tr('TANLAYAPTI');
         d.querySelectorAll('.arr').forEach(b=>b.onclick=()=>{Snd.play('select');send({t:'pick',ch:(p.ch+(+b.dataset.d)+CHARS.length)%CHARS.length,ready:false})});
       }
@@ -2510,7 +2523,7 @@ const Net=(()=>{
     const st=$('on-start');st.style.display=host?'':'none';st.textContent=tr("O'YINNI BOSHLASH");st.disabled=!ok;
     $('on-rule').textContent=cnt<lo||cnt>hi?tr("1 VS 1: 2 TA, 2 VS 2: 4 TA, HAMMA: 2-4 TA O'YINCHI"):(ok?'':(host?tr('HAMMA TAYYOR BO\'LISHI KERAK'):tr('EGASINI KUTING')));
   }
-  N.render=render;
+  N.render=render;N.connect=connect;
   N.dbg=()=>({tick,hist});
 
   function go(){show('online');setStatus('');render()}
@@ -2578,7 +2591,7 @@ const Net=(()=>{
 const $=id=>document.getElementById(id);
 const cv=$('cv'),cx=cv.getContext('2d');
 cx.imageSmoothingEnabled=false;
-const MENUS=['title','lobby','settings','controls','online'];
+const MENUS=['title','lobby','settings','controls','online','profile'];
 const SET_KEY='zarba-pixel-settings';
 const SETTINGS={v:0,lang:'uz',edge:false,music:true,mvol:6,svol:8,time:60,rounds:2,diff:1,arena:-1,aim:'auto',shake:true};
 try{Object.assign(SETTINGS,JSON.parse(localStorage.getItem(SET_KEY)||'{}'))}catch(e){}
@@ -2590,7 +2603,7 @@ function saveSettings(){try{localStorage.setItem(SET_KEY,JSON.stringify(SETTINGS
 Snd.set({music:SETTINGS.music,mvol:SETTINGS.mvol,svol:SETTINGS.svol});
 
 let screen='title',settingsFrom='title',clock=0;
-const SCREENS=['title','lobby','settings','controls','online','pause','result'];
+const SCREENS=['title','lobby','settings','controls','online','profile','pause','result'];
 const menus={};
 function show(name){
   screen=name;
@@ -2678,7 +2691,7 @@ menus.title=makeMenu('m-title',[
   {label:'1 VS 1',sub:'IKKI JANGCHI',fn:()=>openLobby('1v1')},
   {label:'2 VS 2',sub:'JAMOAVIY',fn:()=>openLobby('2v2')},
   {label:'HAMMA',sub:'4 TAGACHA',fn:()=>openLobby('ffa')},
-  ...(Net.available()?[{label:'ONLAYN',sub:"DO'STLAR BILAN",fn:()=>Net.open()}]:[]),
+  ...(Net.available()?[{label:'ONLAYN',sub:"DO'STLAR BILAN",fn:()=>Net.open()},{label:'PROFIL',sub:"REYTING · DO'STLAR · KLAN",fn:()=>Social.open()}]:[]),
   {label:'SOZLAMALAR',sub:'',fn:()=>openSettings('title')},
   {label:'BOSHQARUV',sub:'',fn:()=>show('controls')}
 ]);
@@ -2854,6 +2867,7 @@ function startBattle(){
 }
 function showResult(r){
   Snd.play('win');
+  try{if(Net.ws&&Net.room)Net.send({t:'result',w:r.winners.map(f=>f.slot)})}catch(e){}
   $('res-title').textContent=r.winners.map(f=>f.ch.name).join(' + ')+tr(" G'OLIB!");
   const host=$('res-rows');host.innerHTML='';
   [...r.fighters].sort((a,b)=>(b.team===r.team)-(a.team===r.team)||b.dmgDone-a.dmgDone).forEach(f=>{
@@ -2904,6 +2918,7 @@ function tick(dt){
   else if(screen==='result')menuNav(menus.result,n,()=>show('lobby'));
   else if(screen==='controls'){if(n.ok||n.back){Snd.play('back');show('title')}}
   else if(screen==='online'){if(n.back&&document.activeElement!==$('on-code'))$('on-back').click()}
+  else if(screen==='profile'){if(n.back&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName))Social.close()}
 }
 function netOverlay(){
   if(!Net.waiting)return;
@@ -2978,5 +2993,6 @@ $('btn-lang').onclick=()=>{Snd.play('confirm');setLang(LANG==='en'?'uz':'en')};
 TouchPad.init();Net.init();setLang(LANG);show('title');
 requestAnimationFrame(frame);
 </script>
+<script src="profile.js"></script>
 </body>
 </html>

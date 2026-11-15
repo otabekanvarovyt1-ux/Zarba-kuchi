@@ -4,6 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
+const social = require('./social');
 
 const PORT = process.env.PORT || 8080;
 const INDEX = path.join(__dirname, 'public', 'index.html');
@@ -35,7 +36,7 @@ const server = http.createServer((req, res) => {
   res.writeHead(404); res.end('404');
 });
 
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8192 });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 24000 });
 const LAG = +process.env.LAG_MS || 0;   /* faqat sinov uchun: sun'iy kechikish */
 const send = (ws, m) => { const d = JSON.stringify(m); const go = () => { if (ws.readyState === 1) ws.send(d); }; LAG ? setTimeout(go, LAG) : go(); };
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -48,7 +49,7 @@ function newCode() {
 }
 const roomMsg = r => ({
   t: 'room', code: r.code, host: r.host, playing: r.playing, cfg: r.cfg,
-  players: [...r.pl.entries()].sort((a, b) => a[0] - b[0]).map(([slot, p]) => ({ slot, ch: p.ch, ready: p.ready }))
+  players: [...r.pl.entries()].sort((a, b) => a[0] - b[0]).map(([slot, p]) => ({ slot, ch: p.ch, ready: p.ready, acc: social.info(p.ws) }))
 });
 const bcast = (r, m, except) => { for (const p of r.pl.values()) if (p.ws !== except) send(p.ws, m); };
 const pushRoom = r => bcast(r, roomMsg(r));
@@ -68,7 +69,7 @@ function leave(ws) {
 
 wss.on('connection', ws => {
   ws.alive = true; ws.room = null; ws.slot = -1; ws.n = 0; ws.t0 = Date.now();
-  ws.on('pong', () => { ws.alive = true; });
+  ws.on('pong', () => { ws.alive = true; if (ws.pt) { const r = Date.now() - ws.pt; ws.rtt = ws.rtt ? ws.rtt * 0.6 + r * 0.4 : r; } });
   ws.on('message', raw => {
     /* oddiy tezlik chegarasi: soniyasiga ~200 xabar */
     const now = Date.now();
@@ -76,6 +77,7 @@ wss.on('connection', ws => {
     if (++ws.n > 600) return;
     let m; try { m = JSON.parse(raw); } catch (e) { return; }
     if (!m || typeof m.t !== 'string') return;
+    if (social.handle(ws, m, { send, pushRoom })) return;
     const r = ws.room;
     switch (m.t) {
       case 'create': {
@@ -116,13 +118,18 @@ wss.on('connection', ws => {
         if (n < lo || n > hi) return send(ws, { t: 'err', m: 'count' });
         for (const p of r.pl.values()) if (!p.ready) return send(ws, { t: 'err', m: 'notready' });
         const c = m.cfg || {};
+        /* kechikishga qarab kiritish oldinga surilishini (D, tick) tanlaymiz: qotib qolmaslik uchun */
+        const rt = [...r.pl.values()].map(p => p.ws.rtt || 80).sort((a, b) => b - a);
+        const oneWay = (rt[0] / 2) + (rt[1] !== undefined ? rt[1] / 2 : 0) + (LAG || 0);
+        const dTicks = Math.max(5, Math.min(24, Math.ceil(oneWay * 0.06) + 4));
         const cfg = {
           mode: r.cfg.mode, arena: Number.isInteger(c.arena) ? c.arena : 0, seed: (Math.random() * 4294967295) >>> 0,
           pw: 420, rounds: [1, 2, 3].includes(c.rounds) ? c.rounds : 2, time: [0, 30, 60, 99].includes(c.time) ? c.time : 60,
-          aim: ['auto', 'assist', 'manual'].includes(c.aim) ? c.aim : 'auto'
+          aim: ['auto', 'assist', 'manual'].includes(c.aim) ? c.aim : 'auto', d: dTicks
         };
         const players = [...r.pl.entries()].sort((a, b) => a[0] - b[0]).map(([slot, p]) => ({ slot, ch: p.ch }));
         r.playing = true; for (const p of r.pl.values()) p.ready = false;
+        social.startMatch(r);
         bcast(r, { t: 'start', cfg, players }); break;
       }
       case 'lobby': { if (r && r.playing) { r.playing = false; pushRoom(r); } break; }
@@ -135,11 +142,12 @@ wss.on('connection', ws => {
       case 'ping': send(ws, { t: 'pong', c: m.c }); break;
     }
   });
-  ws.on('close', () => leave(ws));
+  ws.on('close', () => { social.dropWs(ws); leave(ws); });
   ws.on('error', () => { try { ws.terminate(); } catch (e) {} });
 });
 
 /* o'lik ulanishlarni tozalash */
+setInterval(() => { for (const ws of wss.clients) { if (ws.readyState === 1) { ws.pt = Date.now(); try { ws.ping(); } catch (e) {} } } }, 2500);
 setInterval(() => {
   for (const ws of wss.clients) {
     if (!ws.alive) { ws.terminate(); continue; }
